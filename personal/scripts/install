@@ -1,0 +1,72 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+base="$HOME/Library/Application Support/DoocsMD"
+app='/Applications/Doocs MD.app'
+target="$base/runtime"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$base/logs" "$base/backups" "$base/releases"
+backup="$(mktemp -d "$base/backups/install-XXXXXX")"
+if [[ -e "$app" ]]; then
+  test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = local.cory.doocs-md.launcher
+  ditto -ck --keepParent "$app" "$backup/launcher.zip"
+fi
+if [[ -d dist/local ]]; then
+  ditto dist/local "$backup/local"
+fi
+if [[ ! -L "$base/current" ]]; then
+  if [[ "${1:-}" == --import ]]; then
+    site=apps/web/dist
+    revision="${2:?Specify the commit of the existing build}"
+  else
+    git clone -q --local --branch personal . "$work/source"
+    personal/scripts/build "$work/source"
+    site="$work/source/apps/web/dist"
+    revision="$(git -C "$work/source" rev-parse HEAD)"
+  fi
+  node personal/scripts/release.mjs init "$site" "$revision"
+fi
+mkdir "$work/runtime" "$work/app.iconset"
+cp -L "$(node -p 'process.execPath')" "$work/runtime/node"
+cp personal/scripts/{editor,serve.mjs,release.mjs} "$work/runtime/"
+"$work/runtime/node" --version
+for size in 16 32 128 256 512; do
+  name="$work/app.iconset/icon_${size}x${size}"
+  sips -z "$size" "$size" personal/macos/icon.png --out "$name.png" >/dev/null
+  sips -z "$((size*2))" "$((size*2))" personal/macos/icon.png --out "$name@2x.png" >/dev/null
+done
+new="$work/Doocs MD.app"
+osacompile -o "$new" personal/macos/launcher.applescript
+iconutil -c icns "$work/app.iconset" -o "$new/Contents/Resources/applet.icns"
+plutil -insert CFBundleIdentifier -string local.cory.doocs-md.launcher "$new/Contents/Info.plist"
+codesign --force --sign - "$new"
+codesign --verify --strict "$new"
+
+# Stop the previous job only after the release and new app are ready.
+old="$target/editor"
+if [[ ! -x "$old" ]]; then old="$PWD/dist/local/editor"; fi
+if [[ -x "$old" ]]; then
+  if launchctl list local.cory.doocs-md >/dev/null 2>&1; then "$old" stop; fi
+fi
+if [[ -d "$target" ]]; then mv "$target" "$backup/runtime"; fi
+restore() {
+  trap - ERR
+  set +e
+  if [[ -x "$target/editor" ]]; then "$target/editor" stop; fi
+  if [[ -d "$target" ]]; then mv "$target" "$backup/failed-runtime"; fi
+  if [[ -d "$backup/runtime" ]]; then mv "$backup/runtime" "$target"; fi
+  if [[ -f "$backup/launcher.zip" ]]; then ditto -xk "$backup/launcher.zip" /Applications; fi
+  if [[ -x "$old" ]]; then "$old" start; fi
+  echo "安装失败，备份目录为 $backup" >&2
+  exit 1
+}
+trap restore ERR
+ditto "$work/runtime" "$target"
+"$target/editor" start
+"$target/node" "$target/release.mjs" check
+ditto "$new" "$app"
+codesign --verify --strict "$app"
+touch "$app"
+trap - ERR
+echo "已安装 ${app}，备份位于 $backup"

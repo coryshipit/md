@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+dir="$(cd "$(dirname "$0")" && pwd)"
+root="$(dirname "$dir")"
+label=local.cory.doocs-md
+url=http://127.0.0.1:4173/md/
+cd "$root"
+loaded() { launchctl list "$label" >/dev/null 2>&1; }
+ready() {
+  curl -fs --noproxy '*' --max-time 2 "$url" | cmp -s - current/index.html
+}
+start() {
+  if loaded && ready; then return; fi
+  if loaded; then
+    launchctl start "$label"
+  else
+    if /usr/sbin/lsof -nP -iTCP:4173 -sTCP:LISTEN >/dev/null; then
+      echo '其他程序正在使用端口 4173。' >&2
+      return 1
+    fi
+    launchctl submit -l "$label" -e "$root/logs/error.log" -- "$dir/node" "$dir/serve.mjs"
+  fi
+  for i in {1..50}; do
+    if ready; then return; fi
+    sleep 0.2
+  done
+  echo "服务未就绪，请检查 $root/logs/error.log" >&2
+  return 1
+}
+stop() {
+  if loaded; then
+    launchctl remove "$label"
+    for i in {1..50}; do
+      if ! loaded && ! /usr/sbin/lsof -nP -iTCP:4173 -sTCP:LISTEN >/dev/null; then return; fi
+      sleep 0.2
+    done
+    echo '请检查端口 4173 是否已释放。' >&2
+    return 1
+  fi
+}
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  open) start; open "$url" ;;
+  status) readlink current; loaded && ready && echo "$url" ;;
+  rollback) exec "$dir/node" "$dir/release.mjs" rollback ;;
+  *) echo "Usage: $0 open|start|stop|restart|status|rollback"; exit 1 ;;
+esac

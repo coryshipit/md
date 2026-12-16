@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+# Build an isolated checkout using the package manager pinned by that checkout.
+repo="$(pwd)"
+cd "$1"
+version=$(node -p 'require("./package.json").packageManager.split("@")[1].split("+")[0]')
+tools="$repo/node_modules/.local-tools/node_modules/.bin"
+export PATH="$tools:$PATH"
+export SKIP_INSTALL_SIMPLE_GIT_HOOKS=1
+if [[ "$(pnpm --version 2>/dev/null || true)" != "$version" ]]; then
+  npm install --prefix "$PWD/.tools" --no-audit --no-fund --registry="$(npm config get registry)" "pnpm@$version"
+  export PATH="$PWD/.tools/node_modules/.bin:$PATH"
+fi
+test "$(pnpm --version)" = "$version"
+pnpm install --frozen-lockfile
+pnpm web build
